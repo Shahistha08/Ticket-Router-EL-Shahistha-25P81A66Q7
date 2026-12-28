@@ -1,4 +1,3 @@
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,6 +6,7 @@ from app.main import app
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+
     # Use an isolated temporary SQLite database
     db_path = tmp_path / "test_ticketrouter.db"
     monkeypatch.setenv("TICKETROUTER_DB", str(db_path))
@@ -28,10 +28,15 @@ def client(tmp_path, monkeypatch):
                 "inference_latency_ms": 5.0,
             }
 
-    with TestClient(app) as test_client:
-        # Override the real predictor after FastAPI lifespan startup
-        app.state.predictor = MockPredictor()
-        yield test_client
+    # Inject mock BEFORE FastAPI startup
+    app.state.test_predictor = MockPredictor()
+
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        if hasattr(app.state, "test_predictor"):
+            del app.state.test_predictor
 
 
 def test_health_endpoint(client):
