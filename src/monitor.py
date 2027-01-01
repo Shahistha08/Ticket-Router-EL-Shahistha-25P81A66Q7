@@ -17,6 +17,9 @@ API_URL = os.getenv(
 REFERENCE_PATH = "reference_monitoring.csv"
 REPORT_DIR = "reports"
 
+# Minimum production records before attempting statistical drift analysis.
+MIN_CURRENT_RECORDS = 30
+
 
 def build_monitoring_features(
     df,
@@ -37,49 +40,54 @@ def build_monitoring_features(
     return pd.DataFrame({
         "text_length": text.str.len().astype("float64"),
         "word_count": text.str.split().str.len().astype("float64"),
-        "queue": df[queue_column].astype(str)
+        "queue": df[queue_column].fillna("Unknown").astype(str)
     })
 
 
-def save_no_data_report(reference):
-    """Create a report when the API has no production tickets."""
+def save_status_report(reference, status, message, current_count=0):
+    """Save JSON and HTML reports for NO DATA or INSUFFICIENT DATA."""
 
     os.makedirs(REPORT_DIR, exist_ok=True)
 
+    timestamp = datetime.now(timezone.utc).isoformat()
+
     output = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "status": "NO DATA",
-        "message": (
-            "The API responded successfully, but no production "
-            "tickets are currently available. Drift analysis was skipped."
-        ),
+        "timestamp": timestamp,
+        "status": status,
+        "message": message,
         "reference_records": len(reference),
-        "current_records": 0,
+        "current_records": current_count,
+        "minimum_required_records": MIN_CURRENT_RECORDS,
         "total_columns": 0,
         "drifted_columns": 0,
         "drift_share": None,
         "features": []
     }
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    file_timestamp = datetime.now(timezone.utc).strftime(
+        "%Y%m%d_%H%M%S_%f"
+    )
 
-    json_path = f"{REPORT_DIR}/monitoring_status_{timestamp}.json"
-    html_path = f"{REPORT_DIR}/drift_report_{timestamp}.html"
+    json_path = f"{REPORT_DIR}/monitoring_status_{file_timestamp}.json"
+    html_path = f"{REPORT_DIR}/drift_report_{file_timestamp}.html"
 
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2)
 
     html_content = f"""
     <html>
-    <head><title>TicketRouter Monitoring Report</title></head>
+    <head>
+        <title>TicketRouter Monitoring Report</title>
+    </head>
     <body>
         <h1>TicketRouter Monitoring Report</h1>
-        <h2>Status: NO DATA</h2>
-        <p>{output["message"]}</p>
+        <h2>Status: {status}</h2>
+        <p>{message}</p>
         <p>Reference records: {len(reference)}</p>
-        <p>Current production records: 0</p>
-        <p>Drift analysis was not performed.</p>
-        <p>Generated: {output["timestamp"]}</p>
+        <p>Current production records: {current_count}</p>
+        <p>Minimum required records: {MIN_CURRENT_RECORDS}</p>
+        <p>Statistical drift analysis was not performed.</p>
+        <p>Generated: {timestamp}</p>
     </body>
     </html>
     """
@@ -95,6 +103,8 @@ def save_no_data_report(reference):
 
 
 def fetch_production_tickets():
+    """Fetch production tickets from the deployed API."""
+
     response = requests.get(API_URL, timeout=60)
     response.raise_for_status()
 
@@ -119,7 +129,7 @@ def fetch_production_tickets():
 def run_monitoring():
     os.makedirs(REPORT_DIR, exist_ok=True)
 
-    # Load the privacy-safe baseline dataset.
+    # Step 1: Load the reference dataset.
     reference = pd.read_csv(REFERENCE_PATH)
 
     required_columns = {"text_length", "word_count", "queue"}
@@ -132,19 +142,38 @@ def run_monitoring():
 
     reference["text_length"] = reference["text_length"].astype("float64")
     reference["word_count"] = reference["word_count"].astype("float64")
-    reference["queue"] = reference["queue"].astype(str)
+    reference["queue"] = reference["queue"].fillna("Unknown").astype(str)
 
-    # Fetch current production tickets.
+    # Step 2: Fetch production tickets.
     production_raw = fetch_production_tickets()
 
-    # If no tickets exist, create a NO DATA report and stop safely.
-    if production_raw.empty:
-        return save_no_data_report(reference)
+    current_count = len(production_raw)
 
-    # Convert production tickets into monitoring features.
+    # Step 3: Handle zero production records.
+    if current_count == 0:
+        return save_status_report(
+            reference,
+            "NO DATA",
+            "No production tickets are currently available. "
+            "Drift analysis was skipped.",
+            current_count
+        )
+
+    # Step 4: Handle insufficient production records.
+    if current_count < MIN_CURRENT_RECORDS:
+        return save_status_report(
+            reference,
+            "INSUFFICIENT DATA",
+            f"Only {current_count} production tickets are available. "
+            f"At least {MIN_CURRENT_RECORDS} are required by this "
+            "monitoring workflow before statistical drift analysis.",
+            current_count
+        )
+
+    # Step 5: Convert production tickets into monitoring features.
     current = build_monitoring_features(production_raw)
 
-    # Run Evidently data drift analysis.
+    # Step 6: Run Evidently drift analysis.
     report = Report([DataDriftPreset()])
 
     snapshot = report.run(
@@ -177,7 +206,12 @@ def run_monitoring():
                 "drift_detected": bool(score > threshold)
             })
 
-    status = "DRIFT DETECTED" if drift_share >= 0.5 else "NORMAL"
+    # Step 7: Determine monitoring status.
+    status = (
+        "DRIFT DETECTED"
+        if drift_share >= 0.5
+        else "NORMAL"
+    )
 
     output = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -190,12 +224,17 @@ def run_monitoring():
         "features": features
     }
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    # Step 8: Save monitoring reports.
+    file_timestamp = datetime.now(timezone.utc).strftime(
+        "%Y%m%d_%H%M%S_%f"
+    )
 
-    json_path = f"{REPORT_DIR}/monitoring_status_{timestamp}.json"
-    html_path = f"{REPORT_DIR}/drift_report_{timestamp}.html"
+    json_path = (
+        f"{REPORT_DIR}/monitoring_status_{file_timestamp}.json"
+    )
+    html_path = f"{REPORT_DIR}/drift_report_{file_timestamp}.html"
 
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2)
 
     snapshot.save_html(html_path)
