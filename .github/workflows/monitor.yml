@@ -53,22 +53,20 @@ jobs:
           )
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write("## TicketRouter Monitoring\n\n")
+              f.write("# TicketRouter Evidently Monitoring\n\n")
 
               if not files:
                   f.write("No monitoring JSON report was generated.\n")
               else:
-                  with open(files[-1]) as report_file:
+                  with open(files[-1], encoding="utf-8") as report_file:
                       data = json.load(report_file)
 
                   f.write(f"**Status:** {data['status']}\n\n")
                   f.write(
-                      f"- Reference records: "
-                      f"{data['reference_records']}\n"
+                      f"- Reference records: {data['reference_records']}\n"
                   )
                   f.write(
-                      f"- Current records: "
-                      f"{data['current_records']}\n"
+                      f"- Current records: {data['current_records']}\n"
                   )
 
                   if data["status"] == "NO DATA":
@@ -76,6 +74,18 @@ jobs:
                           "\nNo production tickets available. "
                           "Drift analysis was skipped.\n"
                       )
+
+                  elif data["status"] == "INSUFFICIENT DATA":
+                      f.write(
+                          f"- Minimum required records: "
+                          f"{data['minimum_required_records']}\n"
+                      )
+                      f.write(
+                          "\nNot enough production records for "
+                          "statistical drift analysis. "
+                          "Please collect more records.\n"
+                      )
+
                   else:
                       f.write(
                           f"- Drifted columns: "
